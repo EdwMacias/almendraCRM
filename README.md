@@ -110,6 +110,8 @@ docker compose up -d --build
 - `POST /api/inventory`
 - `GET /api/products`
 - `POST /api/products`
+- `PUT /api/products/:id`
+- `DELETE /api/products/:id`
 - `GET /api/orders`
 - `POST /api/orders`
 - `GET /api/production/plan`

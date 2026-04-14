@@ -77,6 +77,7 @@ const statusTone = ref("info");
 const activeTab = ref("inventory");
 const isLoginModalOpen = ref(false);
 const authChecking = ref(false);
+const editingProductId = ref(null);
 let notificationTimer;
 
 const tabs = [
@@ -88,6 +89,8 @@ const tabs = [
 
 const isLightTheme = computed(() => theme.value === "light");
 const isAuthenticated = computed(() => Boolean(authToken.value));
+const isEditingProduct = computed(() => editingProductId.value !== null);
+const productSubmitLabel = computed(() => isEditingProduct.value ? "Actualizar producto" : "Guardar producto");
 
 watchEffect(() => {
   if (typeof document === "undefined") {
@@ -312,6 +315,26 @@ async function confirmDeleteOrder(order) {
   }
 }
 
+async function confirmDeleteProduct(product) {
+  if (!requireAuthenticated()) {
+    return;
+  }
+
+  if (!window.confirm(`Vas a borrar el producto "${product.name}". Esta accion no se puede deshacer.`)) {
+    return;
+  }
+
+  try {
+    await deleteResource(`/products/${product.id}`, "Producto eliminado");
+
+    if (editingProductId.value === product.id) {
+      resetProductForm();
+    }
+  } catch (error) {
+    notify(error.message, "error");
+  }
+}
+
 async function submitInventory() {
   if (!requireAuthenticated()) {
     return;
@@ -340,13 +363,45 @@ function addProductComponent() {
   productForm.components.push({ inventoryItemId: "", quantity: 1 });
 }
 
+function removeProductComponent(index) {
+  if (productForm.components.length === 1) {
+    productForm.components[0] = { inventoryItemId: "", quantity: 1 };
+    return;
+  }
+
+  productForm.components.splice(index, 1);
+}
+
+function resetProductForm() {
+  editingProductId.value = null;
+  productForm.name = "";
+  productForm.type = "kit";
+  productForm.notes = "";
+  productForm.components = [{ inventoryItemId: "", quantity: 1 }];
+}
+
+function editProduct(product) {
+  editingProductId.value = product.id;
+  productForm.name = product.name;
+  productForm.type = product.type;
+  productForm.notes = product.notes || "";
+  productForm.components = product.components.length
+    ? product.components.map((component) => ({
+      inventoryItemId: component.inventoryItemId,
+      quantity: component.quantity
+    }))
+    : [{ inventoryItemId: "", quantity: 1 }];
+}
+
 async function submitProduct() {
   if (!requireAuthenticated()) {
     return;
   }
 
   try {
-    await sendJson("/products", "POST", {
+    const wasEditing = isEditingProduct.value;
+
+    await sendJson(wasEditing ? `/products/${editingProductId.value}` : "/products", wasEditing ? "PUT" : "POST", {
       name: productForm.name,
       type: productForm.type,
       notes: productForm.notes,
@@ -356,11 +411,8 @@ async function submitProduct() {
       }))
     });
 
-    productForm.name = "";
-    productForm.type = "kit";
-    productForm.notes = "";
-    productForm.components = [{ inventoryItemId: "", quantity: 1 }];
-    notify("Producto configurado", "success");
+    resetProductForm();
+    notify(wasEditing ? "Producto actualizado" : "Producto configurado", "success");
     refreshAll();
   } catch (error) {
     notify(error.message, "error");
@@ -577,7 +629,7 @@ const trackingMetrics = computed(() => [
   },
   {
     label: "Productos activos",
-    value: products.length,
+    value: products.value.length,
     detail: `${productsInsight.value.totalComponents} componentes`,
     tone: "sky"
   },
@@ -805,7 +857,22 @@ const trackingOrderStats = computed(() => {
 
         <div v-else-if="activeTab === 'products'" class="space-y-3 px-4 py-4 lg:px-6">
           <section class="content-panel rounded-3xl border border-white/10 bg-slate-950/60 p-4">
-            <h2 class="section-title text-xl font-semibold text-sand">2. Catalogo de productos</h2>
+            <div class="flex items-center justify-between gap-3">
+              <div>
+                <h2 class="section-title text-xl font-semibold text-sand">2. Catalogo de productos</h2>
+                <p class="support-text mt-1 text-xs text-slate-400">
+                  {{ isEditingProduct ? 'Editando producto existente' : 'Crea productos y kits con sus componentes' }}
+                </p>
+              </div>
+              <button
+                v-if="isEditingProduct"
+                type="button"
+                class="action-secondary px-3 py-2 text-sm"
+                @click="resetProductForm"
+              >
+                Cancelar edicion
+              </button>
+            </div>
             <form class="mt-3 space-y-2" @submit.prevent="submitProduct">
               <div class="grid gap-2 md:grid-cols-[1.2fr_0.8fr]">
                 <input v-model="productForm.name" class="field-control rounded-2xl border border-white/10 bg-white/5 px-3 py-2" placeholder="Nombre del producto o kit" />
@@ -819,7 +886,7 @@ const trackingOrderStats = computed(() => {
                 <div
                   v-for="(component, index) in productForm.components"
                   :key="index"
-                  class="grid gap-2 md:grid-cols-[1fr_120px]"
+                  class="grid gap-2 md:grid-cols-[1fr_120px_auto]"
                 >
                   <select v-model="component.inventoryItemId" class="field-control rounded-2xl border border-white/10 bg-white/5 px-3 py-2">
                     <option disabled value="">Selecciona insumo</option>
@@ -828,6 +895,9 @@ const trackingOrderStats = computed(() => {
                     </option>
                   </select>
                   <input v-model="component.quantity" type="number" min="1" class="field-control rounded-2xl border border-white/10 bg-white/5 px-3 py-2" placeholder="Cantidad" />
+                  <button type="button" class="danger-button px-3 py-2 text-sm" @click="removeProductComponent(index)">
+                    Quitar
+                  </button>
                 </div>
               </div>
               <div class="flex gap-2">
@@ -835,7 +905,7 @@ const trackingOrderStats = computed(() => {
                   Agregar componente
                 </button>
                 <button class="rounded-2xl bg-orange-500 px-4 py-2 font-medium text-white">
-                  Guardar producto
+                  {{ productSubmitLabel }}
                 </button>
               </div>
             </form>
@@ -859,13 +929,15 @@ const trackingOrderStats = computed(() => {
           <section class="content-panel rounded-3xl border border-white/10 bg-slate-950/60 p-4">
             <div class="mb-2 flex items-center justify-between gap-3">
               <h3 class="section-title text-lg font-semibold text-white">Productos configurados</h3>
-              <p class="support-text text-xs">Panel operativo de componentes e insumos requeridos.</p>
+              <p class="support-text text-xs">Edita o borra cada referencia desde su fila.</p>
             </div>
-            <div class="hidden grid-cols-[1fr_0.8fr_0.8fr_1.8fr] gap-2 border-b border-white/10 pb-2 text-[11px] uppercase tracking-[0.08em] text-slate-400 lg:grid">
+            <div class="hidden grid-cols-[1fr_0.8fr_0.8fr_1.4fr_auto_auto] gap-2 border-b border-white/10 pb-2 text-[11px] uppercase tracking-[0.08em] text-slate-400 lg:grid">
               <span>Producto</span>
               <span>Tipo</span>
               <span>Comp.</span>
               <span>Insumos requeridos</span>
+              <span>Editar</span>
+              <span>Borrar</span>
             </div>
             <div class="mt-2 space-y-2">
               <article
@@ -873,7 +945,7 @@ const trackingOrderStats = computed(() => {
                 :key="product.id"
                 class="soft-panel rounded-2xl border border-white/10 p-3"
               >
-                <div class="grid gap-2 lg:grid-cols-[1fr_0.8fr_0.8fr_1.8fr] lg:items-center">
+                <div class="grid gap-2 lg:grid-cols-[1fr_0.8fr_0.8fr_1.4fr_auto_auto] lg:items-center">
                   <div>
                     <p class="strong-text text-sm font-medium text-white">{{ product.name }}</p>
                     <p class="muted-text text-xs text-slate-400">{{ product.notes || 'Sin notas' }}</p>
@@ -893,6 +965,12 @@ const trackingOrderStats = computed(() => {
                       {{ component.inventoryItemName }} x{{ component.quantity }}
                     </span>
                   </div>
+                  <button type="button" class="action-secondary px-3 py-2 text-sm" @click="editProduct(product)">
+                    Editar
+                  </button>
+                  <button type="button" class="danger-button px-3 py-2 text-sm" @click="confirmDeleteProduct(product)">
+                    Borrar
+                  </button>
                 </div>
               </article>
             </div>

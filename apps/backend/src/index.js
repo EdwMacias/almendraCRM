@@ -65,6 +65,15 @@ const productSchema = z.object({
   components: z.array(componentSchema).min(1)
 });
 
+const productUpdateSchema = z.object({
+  name: z.string().min(2).optional(),
+  type: z.enum(["kit", "preparado"]).optional(),
+  notes: z.string().optional(),
+  components: z.array(componentSchema).min(1).optional()
+}).refine((payload) => Object.keys(payload).length > 0, {
+  message: "Debes enviar al menos un campo para actualizar"
+});
+
 const orderSchema = z.object({
   customerName: z.string().min(2),
   items: z.array(z.object({
@@ -438,6 +447,91 @@ app.post("/api/products", requireAuth, async (req, res, next) => {
     });
 
     res.status(201).json(product);
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.put("/api/products/:id", requireAuth, async (req, res, next) => {
+  try {
+    const productId = Number(req.params.id);
+
+    if (!Number.isInteger(productId) || productId <= 0) {
+      return res.status(400).json({ message: "Id de producto invalido" });
+    }
+
+    const payload = productUpdateSchema.parse(req.body);
+    const product = await withTransaction(async (client) => {
+      const currentResult = await client.query(`
+        SELECT id, name, type, notes, created_at
+        FROM products
+        WHERE id = $1
+      `, [productId]);
+
+      if (!currentResult.rows.length) {
+        return null;
+      }
+
+      const currentProduct = currentResult.rows[0];
+      const updatedValues = {
+        name: payload.name ?? currentProduct.name,
+        type: payload.type ?? currentProduct.type,
+        notes: payload.notes ?? currentProduct.notes
+      };
+
+      const updatedProduct = await client.query(`
+        UPDATE products
+        SET name = $1, type = $2, notes = $3
+        WHERE id = $4
+        RETURNING id, name, type, notes, created_at
+      `, [updatedValues.name, updatedValues.type, updatedValues.notes, productId]);
+
+      if (payload.components) {
+        await client.query(`
+          DELETE FROM product_components
+          WHERE product_id = $1
+        `, [productId]);
+
+        for (const component of payload.components) {
+          await client.query(`
+            INSERT INTO product_components (product_id, inventory_item_id, quantity)
+            VALUES ($1, $2, $3)
+          `, [productId, component.inventoryItemId, component.quantity]);
+        }
+      }
+
+      return updatedProduct.rows[0];
+    });
+
+    if (!product) {
+      return res.status(404).json({ message: "Producto no encontrado" });
+    }
+
+    res.json(product);
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.delete("/api/products/:id", requireAuth, async (req, res, next) => {
+  try {
+    const productId = Number(req.params.id);
+
+    if (!Number.isInteger(productId) || productId <= 0) {
+      return res.status(400).json({ message: "Id de producto invalido" });
+    }
+
+    const result = await query(`
+      DELETE FROM products
+      WHERE id = $1
+      RETURNING id
+    `, [productId]);
+
+    if (!result.rows.length) {
+      return res.status(404).json({ message: "Producto no encontrado" });
+    }
+
+    res.json({ deleted: true, id: productId });
   } catch (error) {
     next(error);
   }
